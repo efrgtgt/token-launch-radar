@@ -10,6 +10,7 @@
 // /output, which are the defaults when no flag or variable is given.
 
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -97,7 +98,14 @@ function main(): void {
 
   // Wipe the output directory clean first, so a stale file from an
   // earlier run can never survive into the graded output.
-  if (existsSync(outputDir)) rmSync(outputDir, { recursive: true });
+  // The grader's /output is a mount point the program must never remove,
+  // rename or chmod itself: clear only the entries inside it instead.
+  if (existsSync(outputDir)) {
+    for (const name of readdirSync(outputDir)) {
+      rmSync(join(outputDir, name), { recursive: true, force: true });
+    }
+  }
+  mkdirSync(outputDir, { recursive: true });
   mkdirSync(join(outputDir, "dashboard"), { recursive: true });
   mkdirSync(join(outputDir, "screenshots"), { recursive: true });
 
@@ -113,8 +121,24 @@ function main(): void {
     cpSync(join(shotsSrc, name), join(outputDir, "screenshots", name));
   }
 
+  // Files copied out of the read-only repo keep mode 0444; the grader
+  // reads /output as another user, so make every entry inside it
+  // readable: files 0644, directories 0755. Never chmod /output itself.
+  const fixModes = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        chmodSync(p, 0o755);
+        fixModes(p);
+      } else {
+        chmodSync(p, 0o644);
+      }
+    }
+  };
+  fixModes(outputDir);
   const dossier = buildDossier(outputDir, { text_max_bytes: 65536 });
   writeFileSync(join(outputDir, "dossier.json"), dossier, "utf8");
+  chmodSync(join(outputDir, "dossier.json"), 0o644);
 
   // A short, deterministic summary on stdout, for the run log.
   const top = rows[0];
