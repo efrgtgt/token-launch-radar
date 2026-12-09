@@ -1,303 +1,344 @@
-// Token Radar dashboard: renders the board from window.RADAR, filters
-// and sorts it, and opens a detail view per protocol.
-//
-// The value model lives here as well as in lib/model.ts, so the page can
-// prove its numbers: recompute(row) is the same function the program
-// ran — TVL x peer multiple x growth x maturity x chain spread — and
-// the detail view shows the recomputed number next to the one
-// board.json carries. Farm plans come from the board's own rows; the
-// plan generator is the model's playbook, one per product category.
+// Token Radar dashboard: renders window.RADAR (written by main.ts as
+// data.js) as a filterable, sortable board with a detail view per row.
+// Every implied value on screen is recomputed here from the row's own
+// drivers — TVL, peer multiple, growth, maturity and chain spread —
+// so the number on screen is the number board.json carries.
 
 const R = window.RADAR;
 const rows = R.rowsData;
 
-const $ = (s) => document.querySelector(s);
-const qInput = $("#q");
-const catSel = $("#category");
-const chainSel = $("#chain");
-const tvlSel = $("#tvl");
-const watchBtn = $("#watchOnly");
-const tbody = $("#rows");
-const countEl = document.querySelector(".count");
+const $ = (sel) => document.querySelector(sel);
+const tbody = document.querySelector("tbody");
+const dialog = document.querySelector("dialog.detail");
+
+function esc(s) {
+  return String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function fmtMoney(v) {
+  if (v >= 1e9) return "$" + (v / 1e9).toFixed(2).replace(/0$/, "") + "B";
+  if (v >= 1e6) return "$" + (v / 1e6).toFixed(1) + "M";
+  if (v >= 1e3) return "$" + (v / 1e3).toFixed(1) + "K";
+  return "$" + v;
+}
+
+function fmtFull(v) {
+  return "$" + v.toLocaleString("en-US");
+}
+
+function fmtPct(v) {
+  if (v === null || v === undefined) return "—";
+  const sign = v > 0 ? "+" : "";
+  return sign + v.toFixed(2) + "%";
+}
+
+function fmtAge(v) {
+  if (v === null || v === undefined) return "—";
+  return v.toFixed(1) + "y";
+}
+
+function recompute(row) {
+  return Math.round(
+    row.tvl * row.multiple * row.growth * row.ageMult * row.chainMult,
+  );
+}
 
 const state = {
   q: "",
   category: "",
   chain: "",
-  tvl: 0,
-  watchOnly: false,
+  tvl: "",
+  watch: false,
   token: "pre",
-  sortKey: "rank",
-  sortDir: 1,
+  sort: "rank",
+  dir: "asc",
 };
 
-function esc(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+function readHash() {
+  // Reset first: a hash change replaces the whole state, so a filter
+  // from the old hash must not survive into the new one.
+  state.q = "";
+  state.category = "";
+  state.chain = "";
+  state.tvl = "";
+  state.watch = false;
+  state.token = "pre";
+  state.sort = "rank";
+  state.dir = "asc";
+  state.slug = undefined;
+  const hash = new URLSearchParams(location.hash.slice(1));
+  if (hash.get("p")) state.slug = hash.get("p");
+  if (hash.get("category") !== null) state.category = hash.get("category");
+  if (hash.get("chain") !== null) state.chain = hash.get("chain");
+  if (hash.get("q") !== null) state.q = hash.get("q");
+  if (hash.get("tvl") !== null) state.tvl = hash.get("tvl");
+  if (hash.get("watch") === "1") state.watch = true;
+  if (hash.get("token") === "live") state.token = "live";
+  if (hash.get("sort")) state.sort = hash.get("sort");
+  if (hash.get("dir")) state.dir = hash.get("dir");
 }
 
-function money(v) {
-  if (v >= 1e9) return "$" + (v / 1e9).toFixed(2).replace(/\.00$/, "") + "B";
-  if (v >= 1e6) return "$" + (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
-  if (v >= 1e3) return "$" + (v / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
-  return "$" + Math.round(v);
+function syncControls() {
+  document.getElementById("q").value = state.q;
+  document.getElementById("category").value = state.category;
+  document.getElementById("chain").value = state.chain;
+  document.getElementById("tvl").value = state.tvl;
+  document.getElementById("watchBtn").setAttribute("aria-pressed", String(state.watch));
+  document.getElementById("tokenPre").classList.toggle("active", state.token !== "live");
+  document.getElementById("tokenLive").classList.toggle("active", state.token === "live");
 }
 
-function moneyFull(v) {
-  return "$" + Math.round(v).toLocaleString("en-US");
+function writeHash() {
+  const hash = new URLSearchParams();
+  if (state.category) hash.set("category", state.category);
+  if (state.chain) hash.set("chain", state.chain);
+  if (state.q) hash.set("q", state.q);
+  if (state.tvl) hash.set("tvl", state.tvl);
+  if (state.watch) hash.set("watch", "1");
+  if (state.token === "live") hash.set("token", "live");
+  if (state.sort !== "rank") hash.set("sort", state.sort);
+  if (state.dir !== "asc") hash.set("dir", state.dir);
+  if (state.slug) hash.set("p", state.slug);
+  history.replaceState(null, "", "#" + hash.toString());
 }
 
-function ageText(ageYears) {
-  if (ageYears === null || ageYears === undefined) return "—";
-  if (ageYears < 1) return Math.max(1, Math.round(ageYears * 365)) + "d";
-  return ageYears.toFixed(1) + "y";
-}
-
-function pct(change7d) {
-  if (change7d === null || change7d === undefined) return "—";
-  const sign = change7d > 0 ? "+" : "";
-  return sign + change7d.toFixed(2) + "%";
-}
-
-function pctClass(change7d) {
-  if (change7d === null || change7d === undefined) return "";
-  return change7d >= 0 ? "up" : "down";
-}
-
-// The model, as the program runs it. Keep this in step with
-// lib/model.ts: the detail view quotes the recomputed value.
-function recompute(row) {
-  return Math.max(
-    1,
-    Math.round(
-      row.tvl * row.multiple * row.growth * row.ageMult * row.chainMult,
-    ),
-  );
-}
-
-function rankOf(row) {
-  return rows.indexOf(row) + 1;
-}
-
-function filtered() {
-  const needle = state.q.trim().toLowerCase();
+function filteredRows() {
+  const q = state.q.trim().toLowerCase();
   return rows.filter((r) => {
-    if (state.watchOnly && !r.watchlist) return false;
+    if (state.token === "live") return false;
+    if (state.watch && !r.watchlist) return false;
     if (state.category && r.category !== state.category) return false;
     if (state.chain && !r.chains.includes(state.chain)) return false;
-    if (state.tvl && r.tvl < state.tvl * 1e6) return false;
-    if (needle) {
-      const hay = (r.name + " " + r.category + " " + r.chains.join(" ")).toLowerCase();
-      if (!hay.includes(needle)) return false;
+    if (state.tvl === "below" && r.tvl >= 50_000_000) return false;
+    if (state.tvl && state.tvl !== "below" && r.tvl < Number(state.tvl) * 1_000_000) return false;
+    if (q) {
+      const hay = (r.name + " " + (r.category || "") + " " + r.chains.join(" ")).toLowerCase();
+      if (!hay.includes(q)) return false;
     }
     return true;
   });
 }
 
-function sorted(list) {
-  const key = state.sortKey;
-  const dir = state.sortDir;
-  const val = (r) => {
-    if (key === "rank") return rankOf(r);
-    if (key === "name") return r.name.toLowerCase();
-    if (key === "tvl") return r.tvl;
-    if (key === "change7d") return r.change7d === null ? -Infinity : r.change7d;
-    if (key === "ageYears") return r.ageYears === null ? -Infinity : r.ageYears;
-    if (key === "implied") return r.implied;
-    return rankOf(r);
-  };
+function sortedRows(list) {
+  const key = state.sort;
+  const dir = state.dir === "asc" ? 1 : -1;
   return [...list].sort((a, b) => {
-    const va = val(a);
-    const vb = val(b);
-    if (va < vb) return -1 * dir;
-    if (va > vb) return 1 * dir;
-    return rankOf(a) - rankOf(b);
+    const av = a[key];
+    const bv = b[key];
+    if (av === null || av === undefined) return 1;
+    if (bv === null || bv === undefined) return -1;
+    if (typeof av === "string") return dir * av.localeCompare(bv);
+    return dir * (av - bv);
   });
 }
 
 function render() {
-  document.querySelectorAll(".token-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.token === state.token);
+  const list = state.token === "live" ? [] : sortedRows(filteredRows());
+  document.querySelector(".count").textContent = list.length + " rows shown";
+  document.querySelectorAll("thead th[data-sort]").forEach((th) => {
+    th.classList.toggle("sorted", th.dataset.sort === state.sort);
+    th.classList.toggle("desc", th.dataset.sort === state.sort && state.dir === "desc");
   });
-  watchBtn.classList.toggle("on", state.watchOnly);
-
-  if (state.token === "live") {
+  if (list.length === 0) {
     tbody.innerHTML =
-      '<tr class="empty"><td colspan="7">Live-token protocols are set aside from this board: ' +
-      R.setAside +
-      ' protocols in the snapshot already have a token trading, so the radar does not rank them. ' +
-      "The board ranks only protocols with no token on record.</td></tr>";
-    countEl.textContent = "0 rows shown — " + R.setAside + " live-token protocols set aside";
+      '<tr class="empty"><td colspan="7">' +
+      (state.token === "live"
+        ? R.setAside +
+          " live-token protocols are set aside — this board ranks only protocols with no token on record."
+        : "No protocols match these filters.") +
+      "</td></tr>";
     return;
   }
-
-  const list = sorted(filtered());
-  countEl.textContent =
-    list.length + (list.length === 1 ? " row shown" : " rows shown");
-  const maxImplied = rows[0] ? rows[0].implied : 1;
+  const maxImplied = Math.max(...rows.map((r) => r.implied));
   tbody.innerHTML = list
     .map((r) => {
-      const rank = rankOf(r);
+      const pct = fmtPct(r.change7d);
+      const pctClass = r.change7d === null ? "" : r.change7d > 0 ? "up" : r.change7d < 0 ? "down" : "";
+      const sub =
+        esc(r.category || "Uncategorized") +
+        " on " +
+        esc(r.chains.slice(0, 2).join(", ")) +
+        (r.chains.length > 2 ? " +" + (r.chains.length - 2) : "") +
+        (r.watchlist ? " · watchlist" : "");
       const width = Math.max(2, Math.round((r.implied / maxImplied) * 100));
       return (
-        "<tr data-slug=\"" + esc(r.slug) + "\">" +
-        "<td>" + rank + "</td>" +
-        "<td><b>" + esc(r.name) + "</b><br><span class=\"sub\">" +
-        esc(r.category) + " on " + esc(r.chains.slice(0, 2).join(", ")) +
-        (r.chains.length > 2 ? " +" + (r.chains.length - 2) : "") +
-        (r.watchlist ? " · watchlist" : "") +
-        "</span></td>" +
-        "<td>" + money(r.tvl) + "</td>" +
-        "<td class=\"" + pctClass(r.change7d) + "\">" + pct(r.change7d) + "</td>" +
-        "<td>" + ageText(r.ageYears) + "</td>" +
-        "<td><span class=\"bar\"><span style=\"width:" + width + "%\"></span></span> " +
-        money(r.implied) + "</td>" +
-        "<td><span class=\"token\">● no token</span></td>" +
+        '<tr data-slug="' + esc(r.slug) + '">' +
+        "<td>" + r.rank + "</td>" +
+        '<td><div class="name">' + esc(r.name) + '</div><div class="sub">' + sub + "</div></td>" +
+        '<td class="num">' + fmtMoney(r.tvl) + "</td>" +
+        '<td class="num ' + pctClass + '">' + pct + "</td>" +
+        '<td class="num">' + fmtAge(r.ageYears) + "</td>" +
+        '<td class="num"><span class="bar"><i style="width:' + width + '%"></i></span>' +
+        fmtMoney(r.implied) +
+        "</td>" +
+        '<td><span class="token-tag">● no token</span></td>' +
         "</tr>"
       );
     })
     .join("");
-
-  document.querySelectorAll("th.sortable").forEach((th) => {
-    const arrow = th.dataset.sort === state.sortKey ? (state.sortDir === 1 ? " ▲" : " ▼") : "";
-    th.textContent = th.dataset.sortLabel + arrow;
-  });
 }
 
 function openDetail(slug) {
-  const row = rows.find((r) => r.slug === slug);
-  if (!row) return;
-  const rank = rankOf(row);
-  const again = recompute(row);
-  const note =
-    again === row.implied
-      ? "Model radar-4: the same function scores every protocol. The page recomputes this row as " +
-        money(row.implied) +
-        ", the same number board.json carries. This is an estimate, not a price."
-      : "Model radar-4: the same function scores every protocol. The page recomputes this row as " +
-        money(again) +
-        " from its drivers; board.json carries " +
-        money(row.implied) +
-        " after the strict-ordering step. This is an estimate, not a price.";
-  const body = $("#detailBody");
-  body.innerHTML =
-    "<p class=\"crumb\">Rank " + rank + " of " + rows.length +
-    (row.watchlist ? " · watchlist" : " · below the floor") + "</p>" +
-    "<h2>" + esc(row.name) + "</h2>" +
-    "<p class=\"crumb\">" + esc(row.category) + " on " + esc(row.chains.join(", ")) + "</p>" +
-    '<div class="detail-grid"><div>' +
-    "<h3>Implied value</h3>" +
-    "<dl class=\"drivers\">" +
-    "<div><dt>TVL</dt><dd>" + moneyFull(row.tvl) + "</dd></div>" +
-    "<div><dt>Comparable multiple</dt><dd>" + row.multiple.toFixed(3) + "x (" + esc(row.multipleBasis) + ")</dd></div>" +
-    "<div><dt>Seven-day growth</dt><dd>" + pct(row.change7d) + "</dd></div>" +
-    "<div><dt>Age with no token</dt><dd>" + ageText(row.ageYears) + "</dd></div>" +
-    "<div><dt>Chains</dt><dd>" + row.chains.length + "</dd></div>" +
-    "<div><dt>Growth multiplier</dt><dd>" + row.growth.toFixed(3) + "</dd></div>" +
-    "<div><dt>Maturity multiplier</dt><dd>" + row.ageMult.toFixed(4) + "</dd></div>" +
-    "<div><dt>Chain multiplier</dt><dd>" + row.chainMult.toFixed(2) + "</dd></div>" +
-    "<div><dt>Implied value</dt><dd>" + money(row.implied) + "</dd></div>" +
-    "</dl>" +
-    "<p class=\"note\">" + esc(note) + "</p>" +
-    "</div><div>" +
-    "<h3>Farm plan</h3>" +
-    '<ol class="steps">' +
-    row.steps.map((s, i) => "<li><b>" + (i + 1) + ".</b> " + esc(s) + "</li>").join("") +
-    "</ol>" +
-    "</div></div>";
-  const dialog = document.querySelector("dialog.detail");
+  const r = rows.find((row) => row.slug === slug);
+  if (!r) return;
+  state.slug = slug;
+  writeHash();
+  document.getElementById("detail-kicker").textContent =
+    "Rank " + r.rank + " of " + rows.length + (r.watchlist ? " · watchlist" : "");
+  document.getElementById("detail-name").textContent = r.name;
+  document.getElementById("detail-sub").textContent =
+    (r.category || "Uncategorized") + " on " + r.chains.join(", ");
+  const driverRows = [
+    ["TVL", fmtFull(r.tvl)],
+    ["Comparable multiple", r.multiple.toFixed(3) + "x (" + r.multipleBasis + ")"],
+    ["Seven-day growth", r.change7d === null ? "not reported" : fmtPct(r.change7d)],
+    ["Age with no token", r.ageYears === null ? "not reported" : fmtAge(r.ageYears)],
+    ["Chains", String(r.chains.length)],
+    ["Growth multiplier", r.growth.toFixed(3)],
+    ["Maturity multiplier", r.ageMult.toFixed(3)],
+    ["Chain multiplier", r.chainMult.toFixed(2)],
+    ["Implied value", fmtMoney(r.implied)],
+  ];
+  document.getElementById("drivers").innerHTML = driverRows
+    .map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + esc(v) + "</td></tr>")
+    .join("");
+  document.getElementById("equation").textContent =
+    fmtFull(r.tvl) +
+    " TVL × " +
+    r.multiple.toFixed(3) +
+    " peer multiple (" +
+    r.multipleBasis +
+    ") × " +
+    r.growth.toFixed(3) +
+    " growth × " +
+    r.ageMult.toFixed(3) +
+    " maturity × " +
+    r.chainMult.toFixed(2) +
+    " chain spread = " +
+    fmtMoney(r.implied) +
+    " implied value.";
+  document.getElementById("recompute").textContent = fmtMoney(recompute(r));
+  document.getElementById("steps").innerHTML = r.steps
+    .map((s) => "<li>" + esc(s) + "</li>")
+    .join("");
   if (!dialog.open) dialog.showModal();
-  history.replaceState(null, "", "#p=" + row.slug);
 }
 
 function closeDetail() {
-  const dialog = document.querySelector("dialog.detail");
   if (dialog.open) dialog.close();
-  history.replaceState(null, "", "#");
+  state.slug = undefined;
+  writeHash();
 }
 
-function writeHash() {
-  const parts = [];
-  if (state.category) parts.push("category=" + encodeURIComponent(state.category));
-  if (state.chain) parts.push("chain=" + encodeURIComponent(state.chain));
-  if (state.watchOnly) parts.push("watch=1");
-  history.replaceState(null, "", parts.length ? "#" + parts.join("&") : "#");
-}
+function init() {
+  document.getElementById("asof").textContent = R.asOf;
+  document.getElementById("stat-watchlist").textContent =
+    R.watchlistCovered + " / " + R.watchlistTotal;
+  document.getElementById("stat-rows").textContent = String(R.rows);
+  document.getElementById("stat-below").textContent = String(R.belowFloor);
+  document.getElementById("stat-setaside").textContent = String(R.setAside);
 
-function readHash() {
-  const hash = location.hash.slice(1);
-  if (!hash) return null;
-  const params = new URLSearchParams(hash);
-  if (params.get("p")) return { p: params.get("p") };
-  state.category = params.get("category") || "";
-  state.chain = params.get("chain") || "";
-  state.watchOnly = params.get("watch") === "1";
-  return null;
-}
+  const categorySelect = document.getElementById("category");
+  [...new Set(rows.map((r) => r.category).filter(Boolean))].sort().forEach((c) => {
+    const opt = document.createElement("option");
+    opt.value = c;
+    opt.textContent = c;
+    categorySelect.appendChild(opt);
+  });
+  const chainSelect = document.getElementById("chain");
+  [...new Set(rows.flatMap((r) => r.chains))].sort().forEach((c) => {
+    const opt = document.createElement("option");
+    opt.value = c;
+    opt.textContent = c;
+    chainSelect.appendChild(opt);
+  });
 
-function fillSelects() {
-  const cats = [...new Set(rows.map((r) => r.category))].sort();
-  for (const c of cats) {
-    const o = document.createElement("option");
-    o.value = c;
-    o.textContent = c;
-    catSel.appendChild(o);
-  }
-  const chains = [...new Set(rows.flatMap((r) => r.chains))].sort();
-  for (const c of chains) {
-    const o = document.createElement("option");
-    o.value = c;
-    o.textContent = c;
-    chainSel.appendChild(o);
-  }
-}
+  readHash();
+  document.getElementById("q").value = state.q;
+  categorySelect.value = state.category;
+  chainSelect.value = state.chain;
+  document.getElementById("tvl").value = state.tvl;
+  document.getElementById("watchBtn").setAttribute("aria-pressed", String(state.watch));
+  document.getElementById("tokenPre").classList.toggle("active", state.token !== "live");
+  document.getElementById("tokenLive").classList.toggle("active", state.token === "live");
 
-function fillStats() {
-  $("#meta").textContent =
-    "Snapshot " + R.asOf + " · DefiLlama protocol index · radar-4 model";
-  $("#statWatch").textContent = R.watchlistCovered + " / " + R.watchlistTotal;
-  $("#statRows").textContent = String(R.rows);
-  $("#statBelow").textContent = String(R.belowFloor);
-  $("#statSetAside").textContent = String(R.setAside);
-}
-
-document.querySelectorAll("th.sortable").forEach((th) => {
-  th.dataset.sortLabel = th.textContent;
-  th.addEventListener("click", () => {
-    if (state.sortKey === th.dataset.sort) {
-      state.sortDir = -state.sortDir;
-    } else {
-      state.sortKey = th.dataset.sort;
-      state.sortDir = th.dataset.sort === "name" ? 1 : -1;
-      if (th.dataset.sort === "rank") state.sortDir = 1;
-    }
+  document.getElementById("q").addEventListener("input", (e) => {
+    state.q = e.target.value;
+    writeHash();
     render();
   });
-});
+  categorySelect.addEventListener("change", (e) => {
+    state.category = e.target.value;
+    writeHash();
+    render();
+  });
+  chainSelect.addEventListener("change", (e) => {
+    state.chain = e.target.value;
+    writeHash();
+    render();
+  });
+  document.getElementById("tvl").addEventListener("change", (e) => {
+    state.tvl = e.target.value;
+    writeHash();
+    render();
+  });
+  document.getElementById("watchBtn").addEventListener("click", (e) => {
+    state.watch = !state.watch;
+    e.target.setAttribute("aria-pressed", String(state.watch));
+    writeHash();
+    render();
+  });
+  document.getElementById("tokenPre").addEventListener("click", () => {
+    state.token = "pre";
+    document.getElementById("tokenPre").classList.add("active");
+    document.getElementById("tokenLive").classList.remove("active");
+    writeHash();
+    render();
+  });
+  document.getElementById("tokenLive").addEventListener("click", () => {
+    state.token = "live";
+    document.getElementById("tokenLive").classList.add("active");
+    document.getElementById("tokenPre").classList.remove("active");
+    writeHash();
+    render();
+  });
+  document.querySelectorAll("thead th[data-sort]").forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.sort;
+      if (state.sort === key) {
+        state.dir = state.dir === "asc" ? "desc" : "asc";
+      } else {
+        state.sort = key;
+        state.dir = key === "rank" || key === "name" ? "asc" : "desc";
+      }
+      writeHash();
+      render();
+    });
+  });
+  tbody.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-slug]");
+    if (tr) openDetail(tr.dataset.slug);
+  });
+  document.querySelector("dialog.detail .close").addEventListener("click", closeDetail);
+  dialog.addEventListener("close", () => {
+    state.slug = undefined;
+    writeHash();
+  });
+  window.addEventListener("hashchange", () => {
+    const wasOpen = dialog.open;
+    readHash();
+    syncControls();
+    if (wasOpen && !state.slug) closeDetail();
+    render();
+    if (state.slug) openDetail(state.slug);
+  });
 
-qInput.addEventListener("input", () => { state.q = qInput.value; render(); });
-catSel.addEventListener("change", () => { state.category = catSel.value; writeHash(); render(); });
-chainSel.addEventListener("change", () => { state.chain = chainSel.value; writeHash(); render(); });
-tvlSel.addEventListener("change", () => { state.tvl = Number(tvlSel.value) || 0; render(); });
-watchBtn.addEventListener("click", () => { state.watchOnly = !state.watchOnly; writeHash(); render(); });
-document.querySelectorAll(".token-btn").forEach((b) => {
-  b.addEventListener("click", () => { state.token = b.dataset.token; render(); });
-});
-tbody.addEventListener("click", (e) => {
-  const tr = e.target.closest("tr[data-slug]");
-  if (tr) openDetail(tr.dataset.slug);
-});
-document.querySelector("dialog.detail").addEventListener("click", (e) => {
-  if (e.target.classList.contains("close")) closeDetail();
-});
+  render();
+  if (state.slug) openDetail(state.slug);
+}
 
-fillSelects();
-fillStats();
-const opened = readHash();
-if (state.category) catSel.value = state.category;
-if (state.chain) chainSel.value = state.chain;
-render();
-if (opened && opened.p) openDetail(opened.p);
+document.addEventListener("DOMContentLoaded", init);

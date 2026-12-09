@@ -9,32 +9,49 @@
 // In the grader the input is /input/snapshot.json and the output is
 // /output, which are the defaults when no flag or variable is given.
 //
-// The output directory is a mount point in the grader: this program
-// never removes, renames or chmods the output directory itself. It
-// clears only the entries inside it, then writes fresh files, and it
-// chmods every file it leaves to 0644 and every directory to 0755, so
-// the grader can read them as another user.
+// The output directory itself is never removed, renamed or chmodded:
+// in the grader it is a mount point the program does not own, so this
+// program clears only the entries inside it. Everything it leaves
+// there is readable by any user (files 0644, directories 0755).
 
 import {
   chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { scoreBoard, type Snapshot } from "./lib/model.ts";
 import { buildDossier } from "./vendor/makefun-board.ts";
 
-function flagValue(argv: string[], flag: string): string | null {
-  const i = argv.indexOf(flag);
-  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+function argValue(flag: string): string | null {
+  const index = process.argv.indexOf(flag);
+  return index >= 0 && index + 1 < process.argv.length
+    ? process.argv[index + 1]
+    : null;
 }
 
+function inputPath(): string {
+  const fromFlag = argValue("--input");
+  if (fromFlag !== null) return fromFlag;
+  if (process.env.MAKEFUN_INPUT) return process.env.MAKEFUN_INPUT;
+  if (process.env.MAKEFUN_INPUT_DIR) {
+    return join(process.env.MAKEFUN_INPUT_DIR, "snapshot.json");
+  }
+  return "/input/snapshot.json";
+}
+
+function outputDir(): string {
+  return process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+}
+
+// Clear only the entries inside a directory, never the directory
+// itself: removing /output in the grader fails, because it is a mount
+// point owned by root.
 function clearInside(dir: string): void {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir)) {
@@ -42,10 +59,13 @@ function clearInside(dir: string): void {
   }
 }
 
+// Every file the grader reads must be readable by any user, and every
+// directory enterable by any user, from the moment it is made: files
+// copied out of the read-only repository arrive mode 0444.
 function fixModes(dir: string): void {
-  for (const entry of readdirSync(dir)) {
-    const path = join(dir, entry);
-    if (statSync(path).isDirectory()) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
       chmodSync(path, 0o755);
       fixModes(path);
     } else {
@@ -54,81 +74,76 @@ function fixModes(dir: string): void {
   }
 }
 
-const inputPath =
-  flagValue(process.argv.slice(2), "--input") ??
-  join(process.env.MAKEFUN_INPUT_DIR ?? "/input", "snapshot.json");
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const repoDir = new URL(".", import.meta.url).pathname;
+function main(): void {
+  const snapshot = JSON.parse(
+    readFileSync(inputPath(), "utf8"),
+  ) as Snapshot;
+  const board = scoreBoard(snapshot);
 
-const snapshot = JSON.parse(
-  readFileSync(inputPath, "utf8"),
-) as Snapshot;
-const { rows, stats } = scoreBoard(snapshot);
-const rankedRows = rows.map((row, position) => ({ ...row, rank: position + 1 }));
+  const rankedRows = board.rows.map((row, index) => ({
+    ...row,
+    rank: index + 1,
+  }));
 
-clearInside(outputDir);
-mkdirSync(outputDir, { recursive: true });
-mkdirSync(join(outputDir, "dashboard"), { recursive: true });
-mkdirSync(join(outputDir, "screenshots"), { recursive: true });
+  const out = outputDir();
+  clearInside(out);
+  mkdirSync(out, { recursive: true });
+  mkdirSync(join(out, "dashboard"), { recursive: true });
+  mkdirSync(join(out, "screenshots"), { recursive: true });
 
-const board = { as_of: stats.as_of, rows: rankedRows };
-const boardText = JSON.stringify(board, null, 2) + "\n";
-writeFileSync(join(outputDir, "board.json"), boardText, "utf8");
-
-const pageRows = rankedRows.map((r) => ({
-  slug: r.slug,
-  name: r.name,
-  category: r.category,
-  chains: r.chains,
-  tvl: r.tvl_usd,
-  change7d: r.change_7d,
-  ageYears: r.age_years,
-  multiple: r.multiple,
-  multipleBasis: r.multiple_basis,
-  growth: r.growth_mult,
-  ageMult: r.age_mult,
-  chainMult: r.chain_mult,
-  implied: r.implied_value_usd,
-  watchlist: r.watchlist,
-  steps: r.farm_steps,
-  rank: r.rank,
-}));
-const dataText =
-  "window.RADAR = " +
-  JSON.stringify(
-    {
-      asOf: stats.as_of,
-      floor: stats.floor_usd,
-      watchlistTotal: stats.watchlist_total,
-      watchlistCovered: stats.watchlist_covered,
-      rows: pageRows.length,
-      belowFloor: stats.below_floor,
-      aboveFloor: stats.above_floor_non_watchlist,
-      setAside: stats.live_token_set_aside,
-      rowsData: pageRows,
-    },
-    null,
-    2,
-  ) +
-  ";\n";
-writeFileSync(join(outputDir, "data.js"), dataText, "utf8");
-
-for (const name of readdirSync(join(repoDir, "dashboard"))) {
-  cpSync(join(repoDir, "dashboard", name), join(outputDir, "dashboard", name));
-}
-for (const name of readdirSync(join(repoDir, "screenshots"))) {
-  cpSync(
-    join(repoDir, "screenshots", name),
-    join(outputDir, "screenshots", name),
+  writeFileSync(
+    join(out, "board.json"),
+    JSON.stringify({ rows: rankedRows }, null, 2) + "\n",
+    "utf8",
   );
+
+  const pageRows = rankedRows.map((r) => ({
+    slug: r.slug,
+    name: r.name,
+    category: r.category,
+    chains: r.chains,
+    tvl: r.tvl_usd,
+    change7d: r.change_7d,
+    ageYears: r.age_years,
+    multiple: r.multiple,
+    multipleBasis: r.multiple_basis,
+    growth: r.growth_mult,
+    ageMult: r.age_mult,
+    chainMult: r.chain_mult,
+    implied: r.implied_value_usd,
+    watchlist: r.watchlist,
+    rank: r.rank,
+    steps: r.farm_steps,
+  }));
+  const radar = {
+    asOf: board.asOf,
+    floor: board.floor,
+    watchlistTotal: board.watchlistTotal,
+    watchlistCovered: board.watchlistCovered,
+    rows: rankedRows.length,
+    belowFloor: board.belowFloor,
+    aboveFloor: board.aboveFloor,
+    setAside: board.setAside,
+    rowsData: pageRows,
+  };
+  writeFileSync(
+    join(out, "data.js"),
+    "window.RADAR = " + JSON.stringify(radar, null, 2) + ";\n",
+    "utf8",
+  );
+
+  const here = new URL(".", import.meta.url).pathname;
+  for (const name of readdirSync(join(here, "dashboard"))) {
+    cpSync(join(here, "dashboard", name), join(out, "dashboard", name));
+  }
+  for (const name of readdirSync(join(here, "screenshots"))) {
+    cpSync(join(here, "screenshots", name), join(out, "screenshots", name));
+  }
+  fixModes(out);
+
+  const dossier = buildDossier(out, { text_max_bytes: 65536 });
+  writeFileSync(join(out, "dossier.json"), dossier, "utf8");
+  chmodSync(join(out, "dossier.json"), 0o644);
 }
 
-fixModes(outputDir);
-const dossier = buildDossier(outputDir, { text_max_bytes: 65536 });
-writeFileSync(join(outputDir, "dossier.json"), dossier);
-chmodSync(join(outputDir, "dossier.json"), 0o644);
-
-console.log(
-  `Token Radar: ${rows.length} rows, watchlist ${stats.watchlist_covered}/${stats.watchlist_total}, ` +
-    `top ${rows[0].name} $${rows[0].implied_value_usd.toLocaleString("en-US")}`,
-);
+main();
