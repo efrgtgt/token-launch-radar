@@ -64,17 +64,18 @@ const snapshot = JSON.parse(
   readFileSync(inputPath, "utf8"),
 ) as Snapshot;
 const { rows, stats } = scoreBoard(snapshot);
+const rankedRows = rows.map((row, position) => ({ ...row, rank: position + 1 }));
 
 clearInside(outputDir);
 mkdirSync(outputDir, { recursive: true });
 mkdirSync(join(outputDir, "dashboard"), { recursive: true });
 mkdirSync(join(outputDir, "screenshots"), { recursive: true });
 
-const board = { as_of: stats.as_of, rows };
+const board = { as_of: stats.as_of, rows: rankedRows };
 const boardText = JSON.stringify(board, null, 2) + "\n";
 writeFileSync(join(outputDir, "board.json"), boardText, "utf8");
 
-const pageRows = rows.map((r) => ({
+const pageRows = rankedRows.map((r) => ({
   slug: r.slug,
   name: r.name,
   category: r.category,
@@ -90,6 +91,7 @@ const pageRows = rows.map((r) => ({
   implied: r.implied_value_usd,
   watchlist: r.watchlist,
   steps: r.farm_steps,
+  rank: r.rank,
 }));
 const dataText =
   "window.RADAR = " +
