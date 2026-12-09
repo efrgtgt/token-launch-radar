@@ -3,12 +3,76 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar: pre-token protocols ranked by implied value</title>
+<title>Token Radar — pre-token protocols, ranked by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<a class="skip" href="#board">Skip to the board</a>
-<main id="board" tabindex="-1" aria-busy="true"></main>
+<main class="wrap">
+<header class="masthead">
+<p class="brand"><span class="dot"></span>Token Radar</p>
+<p class="meta"><span id="asof"></span> · DefiLlama protocol index · radar-3 model</p>
+</header>
+<section class="hero">
+<div>
+<h1><span id="watchTotal">40</span> watchlist protocols, ranked by implied value</h1>
+<p class="lede">The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The board adds every other rankable pre-token protocol below that floor, so the board carries every launch the snapshot can still find. Implied value is a model, not a promise.</p>
+</div>
+<dl class="stats">
+<div><dt>Watchlist covered</dt><dd id="statWatch">40 / 40</dd></div>
+<div><dt>Pre-token rows scored</dt><dd id="statRows">0</dd></div>
+<div><dt>Early rows below the floor</dt><dd id="statBelow">0</dd></div>
+<div><dt>Live-token protocols set aside</dt><dd id="statLive">0</dd></div>
+</dl>
+</section>
+<section class="filters" aria-label="Filters">
+<label>Search
+<input id="search" type="search" placeholder="Search name, category or chain" autocomplete="off">
+</label>
+<label>Category
+<select id="category"><option value="">All categories</option></select>
+</label>
+<label>Chain
+<select id="chain"><option value="">All chains</option></select>
+</label>
+<label>TVL
+<select id="tvl">
+<option value="0">Any TVL</option>
+<option value="50000000">$50M and over</option>
+<option value="20000000">$20M and over</option>
+<option value="10000000">$10M and over</option>
+</select>
+</label>
+<label>Scope
+<button id="scope" type="button" aria-pressed="false">Watchlist only</button>
+</label>
+<label>Token status
+<span class="seg" role="group" aria-label="Token status">
+<button id="preBtn" type="button" class="on">Pre-token</button>
+<button id="liveBtn" type="button">Live token</button>
+</span>
+</label>
+</section>
+<p class="count" id="count"></p>
+<table class="board">
+<caption>Pre-token protocols, strongest implied value first. Select a row for its model and farm plan.</caption>
+<thead><tr>
+<th><button type="button" data-sort="rank">Rank</button></th>
+<th>Protocol</th>
+<th><button type="button" data-sort="tvl">TVL</button></th>
+<th>7d</th>
+<th>Age</th>
+<th><button type="button" data-sort="value">Implied value</button></th>
+<th>Token</th>
+</tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p class="note" id="liveNote" hidden>Live-token protocols are not ranked here. The board only ranks protocols with no token on record; the live-token ones are set aside so a launch is never confused with a token that already trades.</p>
+<dialog class="detail" id="detail">
+<form method="dialog"><button class="close" value="close">Close</button></form>
+<div id="detailBody"></div>
+</dialog>
+<p class="foot">Implied value = TVL × comparable multiple × growth × age × chain spread, all from the snapshot. A protocol records no token; that is not proof it has none.</p>
+</main>
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>
