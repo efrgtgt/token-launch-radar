@@ -8,52 +8,94 @@
 </head>
 <body>
 <header class="hero">
-  <p class="kicker">TOKEN LAUNCH RADAR &middot; SNAPSHOT <span id="asof"></span></p>
-  <h1>Which unlaunched token is worth farming?</h1>
-  <p class="lede">Every pre-token protocol in the snapshot, ranked by an implied value fitted from its traded peers &mdash; with the launch odds, the uncertainty range, and a costed farm plan for each one.</p>
-  <p class="account" id="account"></p>
+  <div>
+    <h1>Token Launch Radar</h1>
+    <p class="sub">Pre-token protocols, ranked by what a token would be worth if the protocol launched one today.</p>
+    <p class="meta"><span id="asof"></span> &middot; <span class="count"></span></p>
+  </div>
+  <div class="hero-stats">
+    <div><strong id="stat-ranked"></strong><span>ranked</span></div>
+    <div><strong id="stat-traded"></strong><span>already trading</span></div>
+    <div><strong id="stat-set"></strong><span>set aside</span></div>
+    <div><strong id="stat-total"></strong><span>accounted</span></div>
+  </div>
 </header>
 
-<section class="evidence" id="evidence">
+<section class="strip" id="model-strip">
   <h2>How the value is scored</h2>
-  <p id="model-line"></p>
-  <p id="valid-line"></p>
-  <p class="caveat">Odds are a peer-calibrated score, not a probability: a protocol with no token yet may still launch later, so the snapshot censors the outcome. The 50% range per row comes from the size curve's residual spread &mdash; TVL alone leaves a wide range, and the rank is the central estimate.</p>
+  <p id="model-formula"></p>
+  <dl id="model-numbers"></dl>
+  <p class="note" id="model-note"></p>
 </section>
 
-<nav class="lanes" id="lanes">
-  <button data-lane="ranked">Ranked &middot; <span id="n-ranked"></span></button>
-  <button data-lane="traded">Already trading &middot; <span id="n-traded"></span></button>
-  <button data-lane="set-aside">Set aside &middot; <span id="n-set"></span></button>
-</nav>
-
-<section class="controls">
-  <input id="q" type="search" placeholder="Search a protocol" aria-label="Search">
-  <select id="category" aria-label="Category"><option value="">All categories</option></select>
-  <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
-  <label class="watch"><input id="watch" type="checkbox"> Watchlist only</label>
-  <span class="count"></span>
+<section class="filters">
+  <label>Search <input id="q" type="search" placeholder="protocol name or slug"></label>
+  <label>Category <select id="category"><option value="">All categories</option></select></label>
+  <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+  <label>TVL at least <select id="min-tvl">
+    <option value="0">Any</option>
+    <option value="50000000">$50M</option>
+    <option value="100000000">$100M</option>
+    <option value="500000000">$500M</option>
+    <option value="1000000000">$1B</option>
+  </select></label>
+  <label class="check"><input id="watch" type="checkbox"> Watchlist only</label>
+  <label>Show <select id="lane">
+    <option value="pre">Pre-token board</option>
+    <option value="live">Already trading</option>
+  </select></label>
 </section>
 
 <main>
-  <table>
+  <table class="board">
     <thead>
       <tr>
         <th data-sort="rank">Rank</th>
         <th data-sort="name">Protocol</th>
         <th data-sort="category">Category</th>
+        <th data-sort="chains">Chains</th>
         <th data-sort="tvl_usd">TVL</th>
+        <th data-sort="change_7d">7d</th>
+        <th data-sort="age_years">Age</th>
         <th data-sort="implied_value_usd">Implied value</th>
-        <th>50% range</th>
-        <th data-sort="odds">Launch odds</th>
+        <th data-sort="low_usd">50% range</th>
       </tr>
     </thead>
     <tbody id="rows"></tbody>
   </table>
-  <p class="empty" id="empty" hidden>No protocol matches these filters.</p>
+  <p class="empty" id="empty" hidden>No protocols match these filters.</p>
 </main>
 
-<dialog class="detail" id="detail"></dialog>
+<section class="lanes">
+  <h2>Already trading <span id="traded-count"></span></h2>
+  <p class="lane-note">These protocols already have a token. Their actual market caps anchor the size curve; the top 30 by market cap are shown.</p>
+  <table class="lane">
+    <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th></tr></thead>
+    <tbody id="traded-rows"></tbody>
+  </table>
+  <h2>Set aside <span id="set-count"></span></h2>
+  <p class="lane-note">No token is recorded for these, but the watchlist rule sets them aside: a wrapped or staked form of a traded token, a versioned duplicate, an exchange product, or a bridge / staking / CEX category.</p>
+  <table class="lane">
+    <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Reason</th></tr></thead>
+    <tbody id="set-rows"></tbody>
+  </table>
+</section>
+
+<dialog class="detail" id="detail">
+  <form method="dialog"><button class="close" aria-label="Close">Close</button></form>
+  <div class="detail-grid">
+    <div>
+      <h2 id="d-name"></h2>
+      <p class="d-sub" id="d-sub"></p>
+      <table class="drivers" id="d-drivers"></table>
+      <p class="equation" id="d-equation"></p>
+    </div>
+    <div>
+      <h3>How to farm it</h3>
+      <ol id="d-steps"></ol>
+    </div>
+  </div>
+</dialog>
 
 <script src="../data.js"></script>
 <script src="app.js"></script>
