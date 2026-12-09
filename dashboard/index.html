@@ -3,106 +3,59 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar — pre-token protocols, ranked by implied value</title>
+<title>Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
-<script src="../data.js"></script>
-<script src="app.js" defer></script>
 </head>
 <body>
-<header class="topbar">
-  <span class="brand"><span class="dot"></span>Token Radar</span>
-  <span class="snapshot-note">Snapshot <span id="asof">—</span> · DefiLlama protocol index · radar-5 model</span>
+<header class="hero">
+  <p class="kicker">TOKEN LAUNCH RADAR &middot; SNAPSHOT <span id="asof"></span></p>
+  <h1>Which unlaunched token is worth farming?</h1>
+  <p class="lede">Every pre-token protocol in the snapshot, ranked by an implied value fitted from its traded peers &mdash; with the launch odds, the uncertainty range, and a costed farm plan for each one.</p>
+  <p class="account" id="account"></p>
 </header>
 
+<section class="evidence" id="evidence">
+  <h2>How the value is scored</h2>
+  <p id="model-line"></p>
+  <p id="valid-line"></p>
+  <p class="caveat">Odds are a peer-calibrated score, not a probability: a protocol with no token yet may still launch later, so the snapshot censors the outcome. The 50% range per row comes from the size curve's residual spread &mdash; TVL alone leaves a wide range, and the rank is the central estimate.</p>
+</section>
+
+<nav class="lanes" id="lanes">
+  <button data-lane="ranked">Ranked &middot; <span id="n-ranked"></span></button>
+  <button data-lane="traded">Already trading &middot; <span id="n-traded"></span></button>
+  <button data-lane="set-aside">Set aside &middot; <span id="n-set"></span></button>
+</nav>
+
+<section class="controls">
+  <input id="q" type="search" placeholder="Search a protocol" aria-label="Search">
+  <select id="category" aria-label="Category"><option value="">All categories</option></select>
+  <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
+  <label class="watch"><input id="watch" type="checkbox"> Watchlist only</label>
+  <span class="count"></span>
+</section>
+
 <main>
-  <section class="hero">
-    <div class="hero-text">
-      <h1>Pre-token protocols, ranked by implied value</h1>
-      <p>The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The board adds every other rankable pre-token protocol, above the floor as well as below it, so it carries every launch the snapshot can still find. Implied value is a model, not a promise.</p>
-    </div>
-    <aside class="stats">
-      <div><span>Watchlist covered</span><strong id="stat-watchlist">—</strong></div>
-      <div><span>Pre-token rows scored</span><strong id="stat-rows">—</strong></div>
-      <div><span>Early rows below the floor</span><strong id="stat-below">—</strong></div>
-      <div><span>Live-token protocols set aside</span><strong id="stat-setaside">—</strong></div>
-    </aside>
-  </section>
-
-  <p class="model-strip">How the value is scored — implied value = TVL × peer multiple × growth × maturity × chain spread. The peer multiple is the median mcap/TVL of live-token protocols in the same category (at least three of them), otherwise the overall median. Growth is the protocol's own seven-day TVL change, maturity is how long it has run with no token, chain spread is how many chains it runs on. The page recomputes every row from these drivers, so the number on screen is the number board.json carries.</p>
-
-  <section class="filters">
-    <label>Search
-      <input id="q" type="search" placeholder="Search name, category or chain">
-    </label>
-    <label>Category
-      <select id="category">
-        <option value="">All categories</option>
-      </select>
-    </label>
-    <label>Chain
-      <select id="chain">
-        <option value="">All chains</option>
-      </select>
-    </label>
-    <label>TVL
-      <select id="tvl">
-        <option value="">Any TVL</option>
-        <option value="1000">$1B and up</option>
-        <option value="250">$250M and up</option>
-        <option value="100">$100M and up</option>
-        <option value="50">$50M and up</option>
-        <option value="below">Below $50M</option>
-      </select>
-    </label>
-    <label>Scope
-      <button id="watchBtn" type="button" aria-pressed="false">Watchlist only</button>
-    </label>
-    <label>Token status
-      <span class="segmented">
-        <button id="tokenPre" type="button" class="active">Pre-token</button>
-        <button id="tokenLive" type="button">Live token</button>
-      </span>
-    </label>
-  </section>
-
-  <p class="count">— rows shown</p>
-  <p class="hint">Pre-token protocols, strongest implied value first. Select a row for its model and farm plan. Click a column heading to sort.</p>
-
   <table>
     <thead>
       <tr>
         <th data-sort="rank">Rank</th>
         <th data-sort="name">Protocol</th>
-        <th data-sort="tvl">TVL</th>
-        <th data-sort="change7d">7d</th>
-        <th data-sort="ageYears">Age</th>
-        <th data-sort="implied">Implied value</th>
-        <th>Token</th>
+        <th data-sort="category">Category</th>
+        <th data-sort="tvl_usd">TVL</th>
+        <th data-sort="implied_value_usd">Implied value</th>
+        <th>50% range</th>
+        <th data-sort="odds">Launch odds</th>
       </tr>
     </thead>
-    <tbody></tbody>
+    <tbody id="rows"></tbody>
   </table>
-
-  <dialog class="detail">
-    <button class="close" type="button">Close</button>
-    <p class="detail-kicker" id="detail-kicker"></p>
-    <h2 id="detail-name"></h2>
-    <p class="detail-sub" id="detail-sub"></p>
-    <div class="detail-grid">
-      <section>
-        <h3>Implied value</h3>
-        <table class="drivers">
-          <tbody id="drivers"></tbody>
-        </table>
-        <p class="equation" id="equation"></p>
-        <p class="model-note">Model radar-5: the same function scores every protocol. The page recomputes this row as <span id="recompute"></span>, the same number board.json carries. This is an estimate, not a price.</p>
-      </section>
-      <section>
-        <h3>Farm plan</h3>
-        <ol class="steps" id="steps"></ol>
-      </section>
-    </div>
-  </dialog>
+  <p class="empty" id="empty" hidden>No protocol matches these filters.</p>
 </main>
+
+<dialog class="detail" id="detail"></dialog>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

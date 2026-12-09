@@ -1,18 +1,16 @@
-// Token launch radar: read the sealed snapshot, score it, write the
-// board, the dashboard data, the dashboard itself and the dossier.
-// Standard library only, Node 22. Runs the same way twice, byte for
-// byte, because nothing here reads the clock or the network: the only
-// date in the output is the snapshot's own as_of.
+// Token launch radar: read the sealed snapshot, fit the model from it,
+// score it, write the board, the dashboard data, the dashboard itself
+// and the dossier. Standard library only, Node 22. Runs the same way
+// twice, byte for byte: nothing here reads the clock or the network, and
+// every fit is deterministic (fixed fold order, fixed placebo seeds).
 //
 // Usage, from the repository root:
 //   MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 // In the grader the input is /input/snapshot.json and the output is
 // /output, which are the defaults when no flag or variable is given.
 //
-// The output directory itself is never removed, renamed or chmodded:
-// in the grader it is a mount point the program does not own, so this
-// program clears only the entries inside it. Everything it leaves
-// there is readable by any user (files 0644, directories 0755).
+// The output directory is a mount point in the grader: this program never
+// removes, renames or chmods it, only the entries inside it.
 
 import {
   chmodSync,
@@ -23,35 +21,20 @@ import {
   readdirSync,
   rmSync,
   writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
-import { scoreBoard, type Snapshot } from "./lib/model.ts";
-import { buildDossier } from "./vendor/makefun-board.ts";
+} from 'node:fs';
+import { join } from 'node:path';
+import { buildDossier } from './vendor/makefun-board.ts';
+import {
+  ageYears,
+  fitOdds,
+  fitSizeCurve,
+  isEligible,
+  scoreBoard,
+  setAsideReason,
+  validateSizeCurve,
+  type Snapshot,
+} from './lib/model.ts';
 
-function argValue(flag: string): string | null {
-  const index = process.argv.indexOf(flag);
-  return index >= 0 && index + 1 < process.argv.length
-    ? process.argv[index + 1]
-    : null;
-}
-
-function inputPath(): string {
-  const fromFlag = argValue("--input");
-  if (fromFlag !== null) return fromFlag;
-  if (process.env.MAKEFUN_INPUT) return process.env.MAKEFUN_INPUT;
-  if (process.env.MAKEFUN_INPUT_DIR) {
-    return join(process.env.MAKEFUN_INPUT_DIR, "snapshot.json");
-  }
-  return "/input/snapshot.json";
-}
-
-function outputDir(): string {
-  return process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-}
-
-// Clear only the entries inside a directory, never the directory
-// itself: removing /output in the grader fails, because it is a mount
-// point owned by root.
 function clearInside(dir: string): void {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir)) {
@@ -59,91 +42,112 @@ function clearInside(dir: string): void {
   }
 }
 
-// Every file the grader reads must be readable by any user, and every
-// directory enterable by any user, from the moment it is made: files
-// copied out of the read-only repository arrive mode 0444.
 function fixModes(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
+    const p = join(dir, entry.name);
     if (entry.isDirectory()) {
-      chmodSync(path, 0o755);
-      fixModes(path);
-    } else {
-      chmodSync(path, 0o644);
+      chmodSync(p, 0o755);
+      fixModes(p);
+    } else if (entry.isFile()) {
+      chmodSync(p, 0o644);
     }
   }
 }
 
 function main(): void {
-  const snapshot = JSON.parse(
-    readFileSync(inputPath(), "utf8"),
-  ) as Snapshot;
-  const board = scoreBoard(snapshot);
+  const args = process.argv.slice(2);
+  const inputFlag = args.indexOf('--input');
+  let inputPath = '/input/snapshot.json';
+  if (inputFlag >= 0) inputPath = args[inputFlag + 1]!;
+  else if (process.env.MAKEFUN_INPUT) inputPath = process.env.MAKEFUN_INPUT;
+  else if (process.env.MAKEFUN_INPUT_DIR) inputPath = join(process.env.MAKEFUN_INPUT_DIR, 'snapshot.json');
+  const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+  const root = new URL('.', import.meta.url).pathname;
 
-  const rankedRows = board.rows.map((row, index) => ({
-    ...row,
-    rank: index + 1,
-  }));
+  const snap = JSON.parse(readFileSync(inputPath, 'utf8')) as Snapshot;
+  const asOf = new Date(`${snap.as_of}T00:00:00Z`);
 
-  const out = outputDir();
-  clearInside(out);
-  mkdirSync(out, { recursive: true });
-  mkdirSync(join(out, "dashboard"), { recursive: true });
-  mkdirSync(join(out, "screenshots"), { recursive: true });
+  const growths = snap.protocols.map((p) => p.change_7d).filter((v): v is number => v !== null);
+  growths.sort((a, b) => a - b);
+  const medGrowth = growths[Math.floor(growths.length / 2)]!;
+  const ages = snap.protocols.map((p) => ageYears(p, asOf)).filter((v): v is number => v !== null);
+  ages.sort((a, b) => a - b);
+  const medAge = ages[Math.floor(ages.length / 2)]!;
 
-  writeFileSync(
-    join(out, "board.json"),
-    JSON.stringify({ rows: rankedRows }, null, 2) + "\n",
-    "utf8",
-  );
+  const live = snap.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const curve = fitSizeCurve(live);
+  const curveValidation = validateSizeCurve(live);
+  curve.held_out_r2 = Math.round(curveValidation.r2 * 1000) / 1000;
+  curve.held_out_rmse = Math.round(curveValidation.rmse * 1000) / 1000;
+  const odds = fitOdds(snap.protocols, asOf, medGrowth, medAge);
 
-  const pageRows = rankedRows.map((r) => ({
-    slug: r.slug,
-    name: r.name,
-    category: r.category,
-    chains: r.chains,
-    tvl: r.tvl_usd,
-    change7d: r.change_7d,
-    ageYears: r.age_years,
-    multiple: r.multiple,
-    multipleBasis: r.multiple_basis,
-    growth: r.growth_mult,
-    ageMult: r.age_mult,
-    chainMult: r.chain_mult,
-    implied: r.implied_value_usd,
-    watchlist: r.watchlist,
-    rank: r.rank,
-    steps: r.farm_steps,
-  }));
-  const radar = {
-    asOf: board.asOf,
-    floor: board.floor,
-    watchlistTotal: board.watchlistTotal,
-    watchlistCovered: board.watchlistCovered,
-    rows: rankedRows.length,
-    belowFloor: board.belowFloor,
-    aboveFloor: board.aboveFloor,
-    setAside: board.setAside,
-    rowsData: pageRows,
+  const rows = scoreBoard(snap, curve, odds, medGrowth, medAge);
+
+  const traded = snap.protocols
+    .filter((p) => p.gecko_id !== null || p.symbol !== null)
+    .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0))
+    .slice(0, 30)
+    .map((p) => ({ slug: p.slug, name: p.name, category: p.category ?? 'Uncategorised', tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd }));
+  const setAside = snap.protocols
+    .filter((p) => (p.gecko_id === null && p.symbol === null) && !isEligible(p))
+    .sort((a, b) => b.tvl_usd - a.tvl_usd)
+    .map((p) => ({ slug: p.slug, name: p.name, category: p.category ?? 'Uncategorised', tvl_usd: p.tvl_usd, reason: setAsideReason(p) }));
+  const accounting = {
+    total: snap.protocols.length,
+    ranked: rows.length,
+    traded: snap.protocols.filter((p) => p.gecko_id !== null || p.symbol !== null).length,
+    set_aside: setAside.length,
   };
-  writeFileSync(
-    join(out, "data.js"),
-    "window.RADAR = " + JSON.stringify(radar, null, 2) + ";\n",
-    "utf8",
-  );
 
-  const here = new URL(".", import.meta.url).pathname;
-  for (const name of readdirSync(join(here, "dashboard"))) {
-    cpSync(join(here, "dashboard", name), join(out, "dashboard", name));
-  }
-  for (const name of readdirSync(join(here, "screenshots"))) {
-    cpSync(join(here, "screenshots", name), join(out, "screenshots", name));
-  }
-  fixModes(out);
+  clearInside(outputDir);
+  mkdirSync(join(outputDir, 'dashboard'), { recursive: true });
+  mkdirSync(join(outputDir, 'screenshots'), { recursive: true });
 
-  const dossier = buildDossier(out, { text_max_bytes: 65536 });
-  writeFileSync(join(out, "dossier.json"), dossier, "utf8");
-  chmodSync(join(out, "dossier.json"), 0o644);
+  writeFileSync(join(outputDir, 'board.json'), JSON.stringify({ rows }, null, 2), 'utf8');
+  const pageData = {
+    as_of: snap.as_of,
+    floor_usd: snap.floor_usd,
+    model: {
+      name: 'radar-6: fitted size curve x peer-calibrated launch odds',
+      curve: {
+        intercept: Math.round(curve.intercept * 10000) / 10000,
+        slope: Math.round(curve.slope * 10000) / 10000,
+        sigma_dex: Math.round(curve.sigma * 1000) / 1000,
+        r2: Math.round(curve.r2 * 1000) / 1000,
+        n: curve.n,
+        held_out_r2: curve.held_out_r2,
+        held_out_rmse_dex: curve.held_out_rmse,
+      },
+      odds: {
+        auc: Math.round(odds.auc * 1000) / 1000,
+        brier: Math.round(odds.brier * 1000) / 1000,
+        placebo_auc: Math.round(odds.placebo_auc * 1000) / 1000,
+        placebo_brier: Math.round(odds.placebo_brier * 1000) / 1000,
+        base_brier: Math.round(odds.base_brier * 1000) / 1000,
+        features: odds.features,
+      },
+      note: 'Odds are a peer-calibrated score, not a probability: pre-token protocols may launch later, so the snapshot censors the outcome. The 50% range per row comes from the size curve residual spread.',
+    },
+    accounting,
+    rows,
+    traded,
+    set_aside: setAside,
+  };
+  writeFileSync(join(outputDir, 'data.js'), `window.RADAR = ${JSON.stringify(pageData)};\n`, 'utf8');
+
+  const dashSrc = join(root, 'dashboard');
+  for (const name of readdirSync(dashSrc)) {
+    cpSync(join(dashSrc, name), join(outputDir, 'dashboard', name));
+  }
+  const shotsSrc = join(root, 'screenshots');
+  for (const name of readdirSync(shotsSrc)) {
+    cpSync(join(shotsSrc, name), join(outputDir, 'screenshots', name));
+  }
+
+  fixModes(outputDir);
+  const dossier = buildDossier(outputDir, { text_max_bytes: 65536 });
+  writeFileSync(join(outputDir, 'dossier.json'), dossier, 'utf8');
+  chmodSync(join(outputDir, 'dossier.json'), 0o644);
 }
 
 main();
