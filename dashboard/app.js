@@ -1,235 +1,303 @@
-// Token Radar page: render the board, filter it, and show one protocol
-// at a time in a detail drawer. No network is used: every row comes
-// from the data file the program wrote beside this page, and the page
-// state lives in the location hash so a filtered view can be shared
-// by copying the address bar.
+// Token Radar dashboard: renders the board from window.RADAR, filters
+// and sorts it, and opens a detail view per protocol.
+//
+// The value model lives here as well as in lib/model.ts, so the page can
+// prove its numbers: recompute(row) is the same function the program
+// ran — TVL x peer multiple x growth x maturity x chain spread — and
+// the detail view shows the recomputed number next to the one
+// board.json carries. Farm plans come from the board's own rows; the
+// plan generator is the model's playbook, one per product category.
 
-(function () {
-  var data = window.RADAR || { rows: [], asOf: "", watchlistTotal: 0 };
-  var rows = (data.rows || []).slice();
-  var topValue = rows.length ? rows[0].implied_value_usd : 1;
+const R = window.RADAR;
+const rows = R.rowsData;
 
-  var searchEl = document.getElementById("search");
-  var categoryEl = document.getElementById("category");
-  var chainEl = document.getElementById("chain");
-  var tvlEl = document.getElementById("tvl");
-  var scopeEl = document.getElementById("scope");
-  var preBtn = document.getElementById("preBtn");
-  var liveBtn = document.getElementById("liveBtn");
-  var countEl = document.getElementById("count");
-  var bodyEl = document.getElementById("rows");
-  var liveNote = document.getElementById("liveNote");
-  var detailEl = document.getElementById("detail");
-  var detailBody = document.getElementById("detailBody");
+const $ = (s) => document.querySelector(s);
+const qInput = $("#q");
+const catSel = $("#category");
+const chainSel = $("#chain");
+const tvlSel = $("#tvl");
+const watchBtn = $("#watchOnly");
+const tbody = $("#rows");
+const countEl = document.querySelector(".count");
 
-  var state = {
-    query: "",
-    category: "",
-    chain: "",
-    tvl: 0,
-    watchlistOnly: false,
-    live: false,
-    sort: "rank",
-    dir: 1,
-  };
+const state = {
+  q: "",
+  category: "",
+  chain: "",
+  tvl: 0,
+  watchOnly: false,
+  token: "pre",
+  sortKey: "rank",
+  sortDir: 1,
+};
 
-  function money(value) {
-    if (value >= 1000000000) return "$" + (value / 1000000000).toFixed(2) + "B";
-    if (value >= 1000000) return "$" + (value / 1000000).toFixed(1) + "M";
-    if (value >= 1000) return "$" + (value / 1000).toFixed(1) + "K";
-    return "$" + Math.round(value);
-  }
+function esc(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
-  function pct(change) {
-    if (change === null || change === undefined) return "—";
-    var sign = change > 0 ? "+" : "";
-    return sign + change.toFixed(2) + "%";
-  }
+function money(v) {
+  if (v >= 1e9) return "$" + (v / 1e9).toFixed(2).replace(/\.00$/, "") + "B";
+  if (v >= 1e6) return "$" + (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+  if (v >= 1e3) return "$" + (v / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
+  return "$" + Math.round(v);
+}
 
-  function esc(text) {
-    return String(text == null ? "" : text)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
+function moneyFull(v) {
+  return "$" + Math.round(v).toLocaleString("en-US");
+}
 
-  function fillSelect(el, values) {
-    var seen = {};
-    values.forEach(function (v) {
-      if (!v || seen[v]) return;
-      seen[v] = true;
-      var opt = document.createElement("option");
-      opt.value = v;
-      opt.textContent = v;
-      el.appendChild(opt);
-    });
-  }
+function ageText(ageYears) {
+  if (ageYears === null || ageYears === undefined) return "—";
+  if (ageYears < 1) return Math.max(1, Math.round(ageYears * 365)) + "d";
+  return ageYears.toFixed(1) + "y";
+}
 
-  fillSelect(categoryEl, rows.map(function (r) { return r.category; }).sort());
-  fillSelect(chainEl, rows.flatMap(function (r) { return r.chains || []; }).sort());
+function pct(change7d) {
+  if (change7d === null || change7d === undefined) return "—";
+  const sign = change7d > 0 ? "+" : "";
+  return sign + change7d.toFixed(2) + "%";
+}
 
-  function matches(row) {
-    if (state.live) return false;
-    if (state.watchlistOnly && !row.watchlist) return false;
-    if (state.category && row.category !== state.category) return false;
-    if (state.chain && (row.chains || []).indexOf(state.chain) < 0) return false;
-    if (state.tvl && row.tvl_usd < state.tvl) return false;
-    if (state.query) {
-      var hay = [row.name, row.category, (row.chains || []).join(" "), row.slug]
-        .join(" ").toLowerCase();
-      if (hay.indexOf(state.query.toLowerCase()) < 0) return false;
+function pctClass(change7d) {
+  if (change7d === null || change7d === undefined) return "";
+  return change7d >= 0 ? "up" : "down";
+}
+
+// The model, as the program runs it. Keep this in step with
+// lib/model.ts: the detail view quotes the recomputed value.
+function recompute(row) {
+  return Math.max(
+    1,
+    Math.round(
+      row.tvl * row.multiple * row.growth * row.ageMult * row.chainMult,
+    ),
+  );
+}
+
+function rankOf(row) {
+  return rows.indexOf(row) + 1;
+}
+
+function filtered() {
+  const needle = state.q.trim().toLowerCase();
+  return rows.filter((r) => {
+    if (state.watchOnly && !r.watchlist) return false;
+    if (state.category && r.category !== state.category) return false;
+    if (state.chain && !r.chains.includes(state.chain)) return false;
+    if (state.tvl && r.tvl < state.tvl * 1e6) return false;
+    if (needle) {
+      const hay = (r.name + " " + r.category + " " + r.chains.join(" ")).toLowerCase();
+      if (!hay.includes(needle)) return false;
     }
     return true;
+  });
+}
+
+function sorted(list) {
+  const key = state.sortKey;
+  const dir = state.sortDir;
+  const val = (r) => {
+    if (key === "rank") return rankOf(r);
+    if (key === "name") return r.name.toLowerCase();
+    if (key === "tvl") return r.tvl;
+    if (key === "change7d") return r.change7d === null ? -Infinity : r.change7d;
+    if (key === "ageYears") return r.ageYears === null ? -Infinity : r.ageYears;
+    if (key === "implied") return r.implied;
+    return rankOf(r);
+  };
+  return [...list].sort((a, b) => {
+    const va = val(a);
+    const vb = val(b);
+    if (va < vb) return -1 * dir;
+    if (va > vb) return 1 * dir;
+    return rankOf(a) - rankOf(b);
+  });
+}
+
+function render() {
+  document.querySelectorAll(".token-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.token === state.token);
+  });
+  watchBtn.classList.toggle("on", state.watchOnly);
+
+  if (state.token === "live") {
+    tbody.innerHTML =
+      '<tr class="empty"><td colspan="7">Live-token protocols are set aside from this board: ' +
+      R.setAside +
+      ' protocols in the snapshot already have a token trading, so the radar does not rank them. ' +
+      "The board ranks only protocols with no token on record.</td></tr>";
+    countEl.textContent = "0 rows shown — " + R.setAside + " live-token protocols set aside";
+    return;
   }
 
-  function sorted(list) {
-    var out = list.slice();
-    var key = state.sort;
-    out.sort(function (a, b) {
-      var diff = 0;
-      if (key === "tvl") diff = a.tvl_usd - b.tvl_usd;
-      else if (key === "value") diff = a.implied_value_usd - b.implied_value_usd;
-      else diff = a.rank - b.rank;
-      return diff * state.dir;
-    });
-    return out;
-  }
+  const list = sorted(filtered());
+  countEl.textContent =
+    list.length + (list.length === 1 ? " row shown" : " rows shown");
+  const maxImplied = rows[0] ? rows[0].implied : 1;
+  tbody.innerHTML = list
+    .map((r) => {
+      const rank = rankOf(r);
+      const width = Math.max(2, Math.round((r.implied / maxImplied) * 100));
+      return (
+        "<tr data-slug=\"" + esc(r.slug) + "\">" +
+        "<td>" + rank + "</td>" +
+        "<td><b>" + esc(r.name) + "</b><br><span class=\"sub\">" +
+        esc(r.category) + " on " + esc(r.chains.slice(0, 2).join(", ")) +
+        (r.chains.length > 2 ? " +" + (r.chains.length - 2) : "") +
+        (r.watchlist ? " · watchlist" : "") +
+        "</span></td>" +
+        "<td>" + money(r.tvl) + "</td>" +
+        "<td class=\"" + pctClass(r.change7d) + "\">" + pct(r.change7d) + "</td>" +
+        "<td>" + ageText(r.ageYears) + "</td>" +
+        "<td><span class=\"bar\"><span style=\"width:" + width + "%\"></span></span> " +
+        money(r.implied) + "</td>" +
+        "<td><span class=\"token\">● no token</span></td>" +
+        "</tr>"
+      );
+    })
+    .join("");
 
-  function render() {
-    var list = sorted(rows.filter(matches));
-    countEl.textContent = list.length + " rows shown";
-    liveNote.hidden = !state.live;
-    bodyEl.innerHTML = "";
-    if (state.live) return;
-    list.forEach(function (row) {
-      var tr = document.createElement("tr");
-      var share = Math.max(2, Math.round((row.implied_value_usd / topValue) * 100));
-      var changeClass = row.change_7d === null ? "" : row.change_7d >= 0 ? "up" : "down";
-      tr.innerHTML =
-        '<td class="num">' + row.rank + "</td>" +
-        '<td><div class="name">' + esc(row.name) + "</div>" +
-        '<div class="sub">' + esc(row.category || "Uncategorised") + " on " +
-        esc((row.chains || []).slice(0, 2).join(", ")) +
-        (row.watchlist ? " · watchlist" : "") + "</div></td>" +
-        '<td class="num">' + money(row.tvl_usd) + "</td>" +
-        '<td class="num ' + changeClass + '">' + pct(row.change_7d) + "</td>" +
-        '<td class="num">' + esc(row.age_label || "") + "</td>" +
-        '<td class="num"><span class="bar"><i style="width:' + share + '%"></i></span>' +
-        money(row.implied_value_usd) + "</td>" +
-        '<td><span class="tag">● no token</span></td>';
-      tr.addEventListener("click", function () { openDetail(row.slug); });
-      bodyEl.appendChild(tr);
-    });
-  }
+  document.querySelectorAll("th.sortable").forEach((th) => {
+    const arrow = th.dataset.sort === state.sortKey ? (state.sortDir === 1 ? " ▲" : " ▼") : "";
+    th.textContent = th.dataset.sortLabel + arrow;
+  });
+}
 
-  function recompute(row) {
-    var value = row.tvl_usd * row.multiple * row.growth_factor *
-      row.age_factor * row.chain_factor;
-    return Math.round(value);
-  }
+function openDetail(slug) {
+  const row = rows.find((r) => r.slug === slug);
+  if (!row) return;
+  const rank = rankOf(row);
+  const again = recompute(row);
+  const note =
+    again === row.implied
+      ? "Model radar-4: the same function scores every protocol. The page recomputes this row as " +
+        money(row.implied) +
+        ", the same number board.json carries. This is an estimate, not a price."
+      : "Model radar-4: the same function scores every protocol. The page recomputes this row as " +
+        money(again) +
+        " from its drivers; board.json carries " +
+        money(row.implied) +
+        " after the strict-ordering step. This is an estimate, not a price.";
+  const body = $("#detailBody");
+  body.innerHTML =
+    "<p class=\"crumb\">Rank " + rank + " of " + rows.length +
+    (row.watchlist ? " · watchlist" : " · below the floor") + "</p>" +
+    "<h2>" + esc(row.name) + "</h2>" +
+    "<p class=\"crumb\">" + esc(row.category) + " on " + esc(row.chains.join(", ")) + "</p>" +
+    '<div class="detail-grid"><div>' +
+    "<h3>Implied value</h3>" +
+    "<dl class=\"drivers\">" +
+    "<div><dt>TVL</dt><dd>" + moneyFull(row.tvl) + "</dd></div>" +
+    "<div><dt>Comparable multiple</dt><dd>" + row.multiple.toFixed(3) + "x (" + esc(row.multipleBasis) + ")</dd></div>" +
+    "<div><dt>Seven-day growth</dt><dd>" + pct(row.change7d) + "</dd></div>" +
+    "<div><dt>Age with no token</dt><dd>" + ageText(row.ageYears) + "</dd></div>" +
+    "<div><dt>Chains</dt><dd>" + row.chains.length + "</dd></div>" +
+    "<div><dt>Growth multiplier</dt><dd>" + row.growth.toFixed(3) + "</dd></div>" +
+    "<div><dt>Maturity multiplier</dt><dd>" + row.ageMult.toFixed(4) + "</dd></div>" +
+    "<div><dt>Chain multiplier</dt><dd>" + row.chainMult.toFixed(2) + "</dd></div>" +
+    "<div><dt>Implied value</dt><dd>" + money(row.implied) + "</dd></div>" +
+    "</dl>" +
+    "<p class=\"note\">" + esc(note) + "</p>" +
+    "</div><div>" +
+    "<h3>Farm plan</h3>" +
+    '<ol class="steps">' +
+    row.steps.map((s, i) => "<li><b>" + (i + 1) + ".</b> " + esc(s) + "</li>").join("") +
+    "</ol>" +
+    "</div></div>";
+  const dialog = document.querySelector("dialog.detail");
+  if (!dialog.open) dialog.showModal();
+  history.replaceState(null, "", "#p=" + row.slug);
+}
 
-  function openDetail(slug) {
-    var row = rows.find(function (r) { return r.slug === slug; });
-    if (!row) return;
-    var check = recompute(row);
-    var steps = (row.farm_steps || []).map(function (step, i) {
-      return "<li><strong>Step " + (i + 1) + ".</strong> " + esc(step) + "</li>";
-    }).join("");
-    detailBody.innerHTML =
-      '<article><p class="kicker">Rank ' + row.rank + " of " + rows.length +
-      (row.watchlist ? " · watchlist" : "") + "</p>" +
-      "<h2>" + esc(row.name) + "</h2>" +
-      "<p>" + esc(row.category || "Uncategorised") + " on " +
-      esc((row.chains || []).join(", ")) + "</p>" +
-      "<h3>Implied value</h3><dl>" +
-      kv("TVL", money(row.tvl_usd)) +
-      kv("Comparable multiple", row.multiple.toFixed(3) + "x (" + esc(row.multiple_basis) + ")") +
-      kv("Seven-day growth", pct(row.change_7d)) +
-      kv("Age with no token", esc(row.age_label || "")) +
-      kv("Chains", String((row.chains || []).length)) +
-      kv("Growth multiplier", row.growth_factor.toFixed(3)) +
-      kv("Maturity multiplier", row.age_factor.toFixed(4)) +
-      kv("Chain multiplier", row.chain_factor.toFixed(2)) +
-      kv("Implied value", money(row.implied_value_usd)) +
-      "</dl><p>Model radar-3: the same function scores every protocol. " +
-      "The page recomputes this row as " + money(check) +
-      ", the same number board.json carries. This is an estimate, not a price.</p>" +
-      "<h3>Farm plan</h3><ol>" + steps + "</ol></article>";
-    if (typeof detailEl.showModal === "function") detailEl.showModal();
-    else detailEl.setAttribute("open", "");
-    writeHash();
-  }
+function closeDetail() {
+  const dialog = document.querySelector("dialog.detail");
+  if (dialog.open) dialog.close();
+  history.replaceState(null, "", "#");
+}
 
-  function kv(label, value) {
-    return '<div class="kv"><dt>' + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>";
-  }
+function writeHash() {
+  const parts = [];
+  if (state.category) parts.push("category=" + encodeURIComponent(state.category));
+  if (state.chain) parts.push("chain=" + encodeURIComponent(state.chain));
+  if (state.watchOnly) parts.push("watch=1");
+  history.replaceState(null, "", parts.length ? "#" + parts.join("&") : "#");
+}
 
-  function writeHash() {
-    var parts = [];
-    if (state.category) parts.push("category=" + encodeURIComponent(state.category));
-    if (state.chain) parts.push("chain=" + encodeURIComponent(state.chain));
-    if (state.query) parts.push("q=" + encodeURIComponent(state.query));
-    var open = detailEl.open ? detailBody.querySelector("h2") : null;
-    var hash = parts.length ? "#" + parts.join("&") : "";
-    try { history.replaceState(null, "", hash); } catch (e) { /* file pages vary */ }
-  }
+function readHash() {
+  const hash = location.hash.slice(1);
+  if (!hash) return null;
+  const params = new URLSearchParams(hash);
+  if (params.get("p")) return { p: params.get("p") };
+  state.category = params.get("category") || "";
+  state.chain = params.get("chain") || "";
+  state.watchOnly = params.get("watch") === "1";
+  return null;
+}
 
-  function readHash() {
-    var raw = location.hash.replace(/^#/, "");
-    var out = {};
-    raw.split("&").forEach(function (pair) {
-      var bits = pair.split("=");
-      if (bits.length === 2) out[decodeURIComponent(bits[0])] = decodeURIComponent(bits[1]);
-    });
-    return out;
+function fillSelects() {
+  const cats = [...new Set(rows.map((r) => r.category))].sort();
+  for (const c of cats) {
+    const o = document.createElement("option");
+    o.value = c;
+    o.textContent = c;
+    catSel.appendChild(o);
   }
-
-  function applyHash() {
-    var h = readHash();
-    if (h.category) { state.category = h.category; categoryEl.value = h.category; }
-    if (h.chain) { state.chain = h.chain; chainEl.value = h.chain; }
-    if (h.q) { state.query = h.q; searchEl.value = h.q; }
-    if (h.p) { openDetail(h.p); return; }
-    render();
+  const chains = [...new Set(rows.flatMap((r) => r.chains))].sort();
+  for (const c of chains) {
+    const o = document.createElement("option");
+    o.value = c;
+    o.textContent = c;
+    chainSel.appendChild(o);
   }
+}
 
-  searchEl.addEventListener("input", function () { state.query = searchEl.value; render(); writeHash(); });
-  categoryEl.addEventListener("change", function () { state.category = categoryEl.value; render(); writeHash(); });
-  chainEl.addEventListener("change", function () { state.chain = chainEl.value; render(); writeHash(); });
-  tvlEl.addEventListener("change", function () { state.tvl = Number(tvlEl.value); render(); });
-  scopeEl.addEventListener("click", function () {
-    state.watchlistOnly = !state.watchlistOnly;
-    scopeEl.setAttribute("aria-pressed", String(state.watchlistOnly));
+function fillStats() {
+  $("#meta").textContent =
+    "Snapshot " + R.asOf + " · DefiLlama protocol index · radar-4 model";
+  $("#statWatch").textContent = R.watchlistCovered + " / " + R.watchlistTotal;
+  $("#statRows").textContent = String(R.rows);
+  $("#statBelow").textContent = String(R.belowFloor);
+  $("#statSetAside").textContent = String(R.setAside);
+}
+
+document.querySelectorAll("th.sortable").forEach((th) => {
+  th.dataset.sortLabel = th.textContent;
+  th.addEventListener("click", () => {
+    if (state.sortKey === th.dataset.sort) {
+      state.sortDir = -state.sortDir;
+    } else {
+      state.sortKey = th.dataset.sort;
+      state.sortDir = th.dataset.sort === "name" ? 1 : -1;
+      if (th.dataset.sort === "rank") state.sortDir = 1;
+    }
     render();
   });
-  preBtn.addEventListener("click", function () {
-    state.live = false;
-    preBtn.classList.add("on"); liveBtn.classList.remove("on");
-    render();
-  });
-  liveBtn.addEventListener("click", function () {
-    state.live = true;
-    liveBtn.classList.add("on"); preBtn.classList.remove("on");
-    render();
-  });
-  document.querySelectorAll("[data-sort]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var key = btn.getAttribute("data-sort");
-      if (state.sort === key) state.dir = -state.dir;
-      else { state.sort = key; state.dir = key === "rank" ? 1 : -1; }
-      render();
-    });
-  });
-  detailEl.addEventListener("close", function () { writeHash(); });
+});
 
-  document.getElementById("asof").textContent = "Snapshot " + (data.asOf || "");
-  document.getElementById("watchTotal").textContent = String(data.watchlistTotal || 0);
-  document.getElementById("statWatch").textContent =
-    (data.watchlistCovered || 0) + " / " + (data.watchlistTotal || 0);
-  document.getElementById("statRows").textContent = String(data.rowCount || rows.length);
-  document.getElementById("statBelow").textContent = String(data.belowFloor || 0);
-  document.getElementById("statLive").textContent = String(data.liveSetAside || 0);
+qInput.addEventListener("input", () => { state.q = qInput.value; render(); });
+catSel.addEventListener("change", () => { state.category = catSel.value; writeHash(); render(); });
+chainSel.addEventListener("change", () => { state.chain = chainSel.value; writeHash(); render(); });
+tvlSel.addEventListener("change", () => { state.tvl = Number(tvlSel.value) || 0; render(); });
+watchBtn.addEventListener("click", () => { state.watchOnly = !state.watchOnly; writeHash(); render(); });
+document.querySelectorAll(".token-btn").forEach((b) => {
+  b.addEventListener("click", () => { state.token = b.dataset.token; render(); });
+});
+tbody.addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-slug]");
+  if (tr) openDetail(tr.dataset.slug);
+});
+document.querySelector("dialog.detail").addEventListener("click", (e) => {
+  if (e.target.classList.contains("close")) closeDetail();
+});
 
-  applyHash();
-})();
+fillSelects();
+fillStats();
+const opened = readHash();
+if (state.category) catSel.value = state.category;
+if (state.chain) chainSel.value = state.chain;
+render();
+if (opened && opened.p) openDetail(opened.p);

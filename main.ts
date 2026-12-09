@@ -8,145 +8,125 @@
 //   MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 // In the grader the input is /input/snapshot.json and the output is
 // /output, which are the defaults when no flag or variable is given.
+//
+// The output directory is a mount point in the grader: this program
+// never removes, renames or chmods the output directory itself. It
+// clears only the entries inside it, then writes fresh files, and it
+// chmods every file it leaves to 0644 and every directory to 0755, so
+// the grader can read them as another user.
 
 import {
   chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { scoreBoard, type Snapshot } from "./lib/model.ts";
 import { buildDossier } from "./vendor/makefun-board.ts";
-import { describeAge, describeMoney, scoreBoard } from "./lib/model.ts";
-import type { SnapshotFile } from "./lib/model.ts";
 
-function flagValue(argv: string[], name: string): string | null {
-  const at = argv.indexOf(name);
-  if (at >= 0 && at + 1 < argv.length) return argv[at + 1];
-  const prefixed = argv.find((a) => a.startsWith(name + "="));
-  if (prefixed) return prefixed.slice(name.length + 1);
-  return null;
+function flagValue(argv: string[], flag: string): string | null {
+  const i = argv.indexOf(flag);
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
 }
 
-function main(): void {
-  const argv = process.argv.slice(2);
-  const inputPath =
-    flagValue(argv, "--input") ??
-    process.env.MAKEFUN_INPUT ??
-    "/input/snapshot.json";
-  const outputDir =
-    process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-  const repoRoot = new URL(".", import.meta.url).pathname;
+function clearInside(dir: string): void {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir)) {
+    rmSync(join(dir, entry), { recursive: true, force: true });
+  }
+}
 
-  const snapshot = JSON.parse(
-    readFileSync(inputPath, "utf8"),
-  ) as SnapshotFile;
-  const rows = scoreBoard(snapshot);
-  const watchCount = rows.filter((r) => r.watchlist).length;
-  const belowFloor = rows.filter(
-    (r) => !r.watchlist && r.tvl_usd < snapshot.floor_usd,
-  ).length;
-  const liveSetAside = snapshot.protocols.filter(
-    (p) => p.gecko_id !== null || p.symbol !== null,
-  ).length;
-
-  // The board file: one row per ranked protocol, rank 1 first, with
-  // the farm plan and the model breakdown beside each implied value,
-  // so the page can show its working without recomputing anything.
-  const board = {
-    as_of: snapshot.as_of,
-    model: "radar-3",
-    rows: rows.map((r, index) => ({
-      slug: r.slug,
-      name: r.name,
-      rank: index + 1,
-      implied_value_usd: r.implied_value_usd,
-      farm_steps: r.farm_steps,
-      category: r.category,
-      chains: r.chains,
-      tvl_usd: r.tvl_usd,
-      change_7d: r.change_7d,
-      age_days: r.age_days,
-      age_label: describeAge(r.age_days),
-      watchlist: r.watchlist,
-      multiple: Number(r.multiple.toFixed(4)),
-      multiple_basis: r.multiple_basis,
-      growth_factor: Number(r.growth_factor.toFixed(4)),
-      age_factor: Number(r.age_factor.toFixed(4)),
-      chain_factor: Number(r.chain_factor.toFixed(4)),
-    })),
-  };
-  const boardText = JSON.stringify(board);
-
-  // The dashboard data file, beside the page: the same rows, plus the
-  // header figures the page prints, so the page never hardcodes them.
-  const data = {
-    asOf: snapshot.as_of,
-    model: "radar-3",
-    watchlistCovered: watchCount,
-    watchlistTotal: snapshot.watchlist.length,
-    rowCount: rows.length,
-    belowFloor,
-    liveSetAside,
-    rows: board.rows,
-  };
-  const dataText = `window.RADAR = ${JSON.stringify(data)};\n`;
-
-  // Wipe the output directory clean first, so a stale file from an
-  // earlier run can never survive into the graded output.
-  // The grader's /output is a mount point the program must never remove,
-  // rename or chmod itself: clear only the entries inside it instead.
-  if (existsSync(outputDir)) {
-    for (const name of readdirSync(outputDir)) {
-      rmSync(join(outputDir, name), { recursive: true, force: true });
+function fixModes(dir: string): void {
+  for (const entry of readdirSync(dir)) {
+    const path = join(dir, entry);
+    if (statSync(path).isDirectory()) {
+      chmodSync(path, 0o755);
+      fixModes(path);
+    } else {
+      chmodSync(path, 0o644);
     }
   }
-  mkdirSync(outputDir, { recursive: true });
-  mkdirSync(join(outputDir, "dashboard"), { recursive: true });
-  mkdirSync(join(outputDir, "screenshots"), { recursive: true });
+}
 
-  writeFileSync(join(outputDir, "board.json"), boardText, "utf8");
-  writeFileSync(join(outputDir, "data.js"), dataText, "utf8");
+const inputPath =
+  flagValue(process.argv.slice(2), "--input") ??
+  join(process.env.MAKEFUN_INPUT_DIR ?? "/input", "snapshot.json");
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const repoDir = new URL(".", import.meta.url).pathname;
 
-  const dashSrc = join(repoRoot, "dashboard");
-  for (const name of readdirSync(dashSrc)) {
-    cpSync(join(dashSrc, name), join(outputDir, "dashboard", name));
-  }
-  const shotsSrc = join(repoRoot, "screenshots");
-  for (const name of readdirSync(shotsSrc)) {
-    cpSync(join(shotsSrc, name), join(outputDir, "screenshots", name));
-  }
+const snapshot = JSON.parse(
+  readFileSync(inputPath, "utf8"),
+) as Snapshot;
+const { rows, stats } = scoreBoard(snapshot);
 
-  // Files copied out of the read-only repo keep mode 0444; the grader
-  // reads /output as another user, so make every entry inside it
-  // readable: files 0644, directories 0755. Never chmod /output itself.
-  const fixModes = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const p = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        chmodSync(p, 0o755);
-        fixModes(p);
-      } else {
-        chmodSync(p, 0o644);
-      }
-    }
-  };
-  fixModes(outputDir);
-  const dossier = buildDossier(outputDir, { text_max_bytes: 65536 });
-  writeFileSync(join(outputDir, "dossier.json"), dossier, "utf8");
-  chmodSync(join(outputDir, "dossier.json"), 0o644);
+clearInside(outputDir);
+mkdirSync(outputDir, { recursive: true });
+mkdirSync(join(outputDir, "dashboard"), { recursive: true });
+mkdirSync(join(outputDir, "screenshots"), { recursive: true });
 
-  // A short, deterministic summary on stdout, for the run log.
-  const top = rows[0];
-  console.log(
-    `radar-3: ${rows.length} rows, watchlist ${watchCount}/${snapshot.watchlist.length}, ` +
-      `top ${top ? top.name : "none"} ${top ? describeMoney(top.implied_value_usd) : ""}, ` +
-      `as of ${snapshot.as_of}`,
+const board = { as_of: stats.as_of, rows };
+const boardText = JSON.stringify(board, null, 2) + "\n";
+writeFileSync(join(outputDir, "board.json"), boardText, "utf8");
+
+const pageRows = rows.map((r) => ({
+  slug: r.slug,
+  name: r.name,
+  category: r.category,
+  chains: r.chains,
+  tvl: r.tvl_usd,
+  change7d: r.change_7d,
+  ageYears: r.age_years,
+  multiple: r.multiple,
+  multipleBasis: r.multiple_basis,
+  growth: r.growth_mult,
+  ageMult: r.age_mult,
+  chainMult: r.chain_mult,
+  implied: r.implied_value_usd,
+  watchlist: r.watchlist,
+  steps: r.farm_steps,
+}));
+const dataText =
+  "window.RADAR = " +
+  JSON.stringify(
+    {
+      asOf: stats.as_of,
+      floor: stats.floor_usd,
+      watchlistTotal: stats.watchlist_total,
+      watchlistCovered: stats.watchlist_covered,
+      rows: pageRows.length,
+      belowFloor: stats.below_floor,
+      aboveFloor: stats.above_floor_non_watchlist,
+      setAside: stats.live_token_set_aside,
+      rowsData: pageRows,
+    },
+    null,
+    2,
+  ) +
+  ";\n";
+writeFileSync(join(outputDir, "data.js"), dataText, "utf8");
+
+for (const name of readdirSync(join(repoDir, "dashboard"))) {
+  cpSync(join(repoDir, "dashboard", name), join(outputDir, "dashboard", name));
+}
+for (const name of readdirSync(join(repoDir, "screenshots"))) {
+  cpSync(
+    join(repoDir, "screenshots", name),
+    join(outputDir, "screenshots", name),
   );
 }
 
-main();
+fixModes(outputDir);
+const dossier = buildDossier(outputDir, { text_max_bytes: 65536 });
+writeFileSync(join(outputDir, "dossier.json"), dossier);
+chmodSync(join(outputDir, "dossier.json"), 0o644);
+
+console.log(
+  `Token Radar: ${rows.length} rows, watchlist ${stats.watchlist_covered}/${stats.watchlist_total}, ` +
+    `top ${rows[0].name} $${rows[0].implied_value_usd.toLocaleString("en-US")}`,
+);
