@@ -3,49 +3,95 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar</title>
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
   <div>
     <h1>Token Launch Radar</h1>
-    <p class="sub">Pre-token protocols, ranked by what a token would be worth if the protocol launched one today.</p>
-    <p class="meta" id="meta"></p>
+    <p class="sub" id="modelLine"></p>
+    <p class="sub" id="snapLine"></p>
   </div>
-  <div class="counts" id="counts"></div>
+  <div class="topRight" id="acctChips"></div>
 </header>
 
-<section class="card" id="evidence">
-  <h2>How the value is scored</h2>
-  <p id="equation"></p>
-  <div class="stats" id="stats"></div>
-  <p class="note" id="model-note"></p>
+<section class="cover" id="cover" aria-label="Evidence first">
+  <h2>Read this first — what the model can and cannot say</h2>
+  <div class="coverGrid" id="coverGrid"></div>
+  <p class="coverNote" id="coverNote"></p>
 </section>
 
-<section class="filters">
-  <label>Search <input id="q" type="search" placeholder="protocol name or slug"></label>
-  <label>Category <select id="category"><option value="">All categories</option></select></label>
-  <label>Chain <select id="chain"><option value="">All chains</option></select></label>
-  <label>TVL at least <select id="tvl"><option value="0">Any</option><option value="50000000">$50M</option><option value="100000000">$100M</option><option value="500000000">$500M</option><option value="1000000000">$1B</option></select></label>
-  <label class="check"><input id="watchlist" type="checkbox"> Watchlist only</label>
-  <label>Show <select id="show"><option value="ranked">Pre-token board</option><option value="traded">Already trading</option><option value="setaside">Set aside</option></select></label>
+<section class="strip" id="integrity" aria-label="Checks you can re-run">
+  <h2>Integrity — every check below is computed live from this board</h2>
+  <ul class="checks" id="checks"></ul>
+</section>
+
+<section class="whatif" id="whatif" aria-label="Farm economics">
+  <h2>Farm economics — change the assumptions, watch the verdicts move</h2>
+  <div class="wiRow">
+    <span class="wiLabel">Deposit per protocol</span>
+    <span class="wiBtns" id="depositBtns"></span>
+    <span class="wiLabel">Hold</span>
+    <span class="wiBtns" id="holdBtns"></span>
+    <span class="wiNote" id="wiSummary"></span>
+  </div>
+  <p class="assump" id="assumpLine"></p>
+</section>
+
+<section class="controls" aria-label="Filter the board">
+  <input id="q" type="search" placeholder="Search name, category or chain" aria-label="Search the board">
+  <select id="category" aria-label="Filter by category"></select>
+  <select id="chain" aria-label="Filter by chain"></select>
+  <select id="tvl" aria-label="Filter by TVL">
+    <option value="0">All TVL</option>
+    <option value="50000000">$50M+ TVL</option>
+    <option value="100000000">$100M+ TVL</option>
+    <option value="500000000">$500M+ TVL</option>
+    <option value="1000000000">$1B+ TVL</option>
+  </select>
+  <label class="chk"><input id="watchlist" type="checkbox"> Watchlist only</label>
+  <label class="chk"><input id="showLanes" type="checkbox" checked> Show traded &amp; set-aside lanes</label>
+  <span class="count" id="rowCount"></span>
+  <button id="clearBtn" type="button">Clear filters</button>
 </section>
 
 <main>
-  <table id="board">
-    <thead><tr id="head-row"></tr></thead>
-    <tbody id="rows"></tbody>
+  <table class="board" id="board">
+    <thead><tr id="headRow"></tr></thead>
+    <tbody id="bodyRows"></tbody>
   </table>
-  <p class="count-line" id="count-line"></p>
+  <p class="empty" id="emptyMsg" hidden>No protocol matches that filter. Clear the search or pick another category to see the board again.</p>
 </main>
 
-<section class="lanes" id="lanes"></section>
+<section class="lanes" id="lanes">
+  <details open>
+    <summary id="tradedSum"></summary>
+    <table class="lane"><thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap (live token)</th></tr></thead><tbody id="tradedRows"></tbody></table>
+    <p class="laneNote">These protocols already record a token, so they are not ranked. Their market caps are the anchors the size curve is fitted on.</p>
+  </details>
+  <details>
+    <summary id="asideSum"></summary>
+    <table class="lane"><thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Why set aside</th></tr></thead><tbody id="asideRows"></tbody></table>
+    <p class="laneNote">Set aside by the watchlist rule, with the reason each one is out. Nothing is hidden: ranked + trading + set aside = every protocol in the snapshot.</p>
+  </details>
+</section>
 
-<aside id="drawer" hidden>
-  <button id="drawer-close" aria-label="Close detail">×</button>
-  <div id="drawer-body"></div>
-</aside>
+<section class="compare" id="compareBox" hidden>
+  <h2>Compare <span id="cmpCount"></span></h2>
+  <div class="cmpWrap"><table class="cmp" id="cmpTable"></table></div>
+  <button id="cmpClear" type="button">Clear comparison</button>
+</section>
+
+<div class="drawer" id="drawer" hidden>
+  <div class="drawerCard" id="drawerCard"></div>
+</div>
+
+<footer>
+  <h2>Method, limits and assumptions</h2>
+  <p id="methodNote"></p>
+  <p>Implied value is this entry's own claim, never make.fun's. A protocol is said to record no token when DefiLlama's record carries neither a gecko_id nor a symbol; that is not proof it has none. Odds are a peer-calibrated score, not a probability: pre-token protocols may launch later, so the snapshot censors the outcome. Farm verdicts use the assumptions above and are a reader's planning aid, not investment advice.</p>
+</footer>
 
 <script src="data.js"></script>
 <script src="app.js"></script>
